@@ -56,8 +56,8 @@ launch address unchanged: it does not append provider filters or session length,
 or replace `last` with a video ID. Returning to the picker also keeps the address.
 Video ID, playback position, provider filters, and the selected session length
 live in browser storage. Explicit duration/filter parameters in an incoming link
-still override the saved selections. Remote setup credentials are always removed
-from the address after import.
+still override the saved selections. Legacy remote credentials are removed from the query after import; private
+pairing bookmarks retain the credential in a fragment.
 
 In Safari's **Share > Add to Home Screen**, turn **Open as Web App off**.
 The resulting bookmark opens in the default browser. Set that default to the
@@ -138,34 +138,46 @@ device picked last.
 Open **Remote** in the picker to see whether this device has a topic. Generate
 one there (192 random bits), paste an existing one, or forget it on this device.
 Each iPad Home Screen icon has its own storage: configure Remote inside the
-actual icon you use. A new icon starts without a topic. When storage is blocked,
-the panel warns that the topic is only set for this visit.
+actual icon you use. A bare new icon starts without a topic. Private pairing links restore it. When
+storage is blocked, the panel directs you to save the private link.
 
-### Set up phone controls once
+### Pair and save once
 
-Pairing controls stay under the collapsed **Remote** section. Installation
-instructions are kept here rather than on the player. A paired phone shows
-playback controls; connection help appears only when unpaired, and forgetting
-the connection is under **Settings**.
+In the iPad player's **Remote** section, create or reuse a topic and choose
+**Connect phone**. Scan the displayed QR with the phone's Camera. The QR is
+created locally by vendored `qrcode-generator` 1.4.4 (MIT); no QR service sees
+the private link. The panel also offers a plain link, **Copy phone setup link**,
+and **Email link** without using the native share sheet.
 
-In the iPad player's **Remote** section, choose **Send controls to phone** to
-open the device's share sheet, or **Copy phone setup link** to paste into
-Messages or Mail. Native sharing sends the URL alone so a share target cannot
-select explanatory text while dropping the separate URL. Copying changes the button to **Copied!** and shows a visible
-confirmation. If clipboard access is denied, a separate field selects the text
-for manual copying without replacing the topic input.
+New phone links are `remote.html#remote=<topic>`. Private iPad links are
+`?v=last#remote=<topic>`. Both pages keep the credential in the URL fragment,
+which is not sent in the HTTP request for the website, and restore pairing
+from it on every load. Save these private URLs as the phone bookmark and iPad
+Home Screen bookmark (**Open as Web App off**, to retain the browser's Premium
+session). This restores the pairing even after local storage is cleared or
+when opening the saved URL in another browser. A pre-existing bare bookmark
+cannot be edited by the website; replace it once using the private link.
 
-The setup link opens `remote.html?remote=<topic>`. Opening it imports the topic,
-removes it from the address bar immediately, and displays all eight controls.
-The phone remembers the topic in that browser; bookmark `remote.html` to reopen
-the controls. Another browser or Home Screen icon may have separate storage;
-reopen the original private setup link there to pair it. If storage is blocked,
-the controller says the setup is only available for the current visit.
+Existing `?remote=<topic>` links still work and are converted to the private
+fragment form. Cached local-storage pairings also gain a fragment backup in
+the current tab. The credential is removed from the query and excluded from
+ordinary shared filter links and debug logs. Keep the private bookmarks, links,
+and QR codes private: they grant playback control. Fragments remain visible to
+the person using the browser and scripts running on this origin.
 
-Use the same topic on both iPads to control them together. Use **Copy topic**
-and paste it inside the second iPad's actual player icon. Different topics give
-independent controls. Existing player links using `?remote=<topic>` and
-`?remote=off` continue to work; ordinary shared video links omit the topic.
+If the iPad becomes unpaired, the paired phone has **Settings > Connect iPad**
+to display its recovery QR. Scan it with the iPad's Camera to restore the same
+topic rather than creating a new one. **Copy iPad link** is also available on
+both pages. Use the same topic on both iPads to control them together.
+
+**Forget** removes the current browser's stored topic and URL fragment. It does
+not revoke old private bookmarks; reopening one pairs again. To stop using an
+old topic, replace it on every player and use the new private links.
+
+Pairing controls stay under the collapsed **Remote** section. A paired phone
+shows playback controls; connection help appears only when unpaired. Command
+feedback appears above the buttons and includes the HTTP status for a relay
+rejection. A stored pairing does not confirm that an iPad is listening.
 
 The phone controller only sends a command after a button press. Requests use
 HTTPS POST with `Cache: no`, so opening or previewing the setup link never sends

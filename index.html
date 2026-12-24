@@ -50,6 +50,8 @@ h1{font-size:26px;font-weight:700;margin-bottom:4px}
 .remote button:disabled{opacity:.4}.remote a{color:#f0b429}
 .remote li{margin:8px 0}.remote ul li{list-style:none}.remote ol{padding-left:22px}
 .remote li button{margin-left:12px}
+#remoteQr svg{display:block;width:min(100%,320px);height:auto;background:white}
+#remoteQrPanel{margin:16px 0}#remoteQrPanel input{font-size:13px}
 #remoteNote{min-height:1.4em}
 #remoteNote.copyFeedback{position:fixed;z-index:70;bottom:max(22px,env(safe-area-inset-bottom));left:50%;
  transform:translateX(-50%);margin:0;width:max-content;max-width:calc(100% - 32px);padding:14px 18px;
@@ -133,7 +135,13 @@ body.tg .corner{opacity:1;background:#f0b42918;border:2px dashed #f0b42999;
     </div>
     <p>Anyone with this topic or its links can control playback. A new topic requires reconnecting your phone.</p>
     <div id=remoteLinks hidden>
-      <div class=actions><button id=remoteSend>Send controls to phone</button><button id=remotePair>Copy phone setup link</button><button id=remoteCopy>Copy topic</button></div>
+      <div class=actions><button id=remoteSend>Connect phone</button><button id=remotePair>Copy phone setup link</button><button id=remoteCopy>Copy topic</button><button id=remotePlayer>Copy iPad link</button></div>
+      <div id=remoteQrPanel hidden>
+        <p>Scan with your phone’s Camera.</p><div id=remoteQr></div>
+        <label for=remotePhoneLink>Private phone link</label><input id=remotePhoneLink readonly autocomplete=off spellcheck=false>
+        <a id=remoteEmail>Email link</a>
+        <p>Save the phone page as a bookmark. Save the private iPad link to Home Screen with <b>Open as Web App off</b> to keep its pairing.</p>
+      </div>
       <div id=remoteManual hidden><label for=remoteManualInput>Copy this private text manually</label>
         <input id=remoteManualInput type=text readonly autocomplete=off autocapitalize=none spellcheck=false>
       </div>
@@ -170,6 +178,8 @@ body.tg .corner{opacity:1;background:#f0b42918;border:2px dashed #f0b42999;
 </div>
 <div id=dbg></div>
 
+<script src="pairing.js"></script>
+<script src="vendor/qrcode.js"></script>
 <script>
 const MINS=[{s:120,l:"2 min"},{s:180,l:"3 min"},{s:300,l:"5 min"},{s:1200,l:"20 min"}];
 const WIND=20;
@@ -210,37 +220,29 @@ const PK=id=>'msrchl:pos:'+id;
 function getPos(id){ try{ return parseFloat(localStorage.getItem(PK(id)))||0; }catch(e){ return 0; } }
 function setPos(id,t){ try{ localStorage.setItem(PK(id),String(Math.max(0,t))); }catch(e){} }
 // Topics stay in device storage and user-requested links, never in debug logs.
-const REMOTE_KEY='msrchl:remote';
-const validTopic=t=>typeof t==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(t)&&t!=='off';
-let remoteSaved=true, remoteNotice='';
-let remoteTopic=(()=>{
-  const q=Q.get('remote'); Q.delete('remote');
-  if(q!==null){
-    const url=new URL(location.href); url.searchParams.delete('remote');
-    history.replaceState(null,'',url.pathname+url.search+url.hash);
-  }
-  let old=null; try{ old=localStorage.getItem(REMOTE_KEY); }catch(e){ remoteSaved=false; }
-  if(q==='off'){
-    try{ localStorage.removeItem(REMOTE_KEY); }catch(e){ remoteSaved=false; }
-    return null;
-  }
-  if(q&&validTopic(q)){
-    try{ localStorage.setItem(REMOTE_KEY,q); }catch(e){ remoteSaved=false; }
-    return q;
-  }
-  if(q!==null) remoteNotice='Invalid topic. Use 1–64 letters, numbers, dashes or underscores (not “off”).';
-  return validTopic(old)?old:null;
-})();
+const REMOTE_KEY=RemotePairing.key, validTopic=RemotePairing.valid;
+const pairing=RemotePairing.read(location.href);
+let remoteSaved=pairing.saved, remoteNotice=pairing.notice, remoteTopic=pairing.topic;
+Q.delete('remote');
+function pinRemote(topic){
+  const url=RemotePairing.link(location.href,topic);
+  history.replaceState(null,'',url.pathname+url.search+url.hash);
+}
+if(pairing.url.href!==location.href)pinRemote(remoteTopic);
 const REMOTE_COMMANDS=[['wind','Wind down'],['cancel','Cancel wind-down'],['pause','Pause'],
   ['resume','Resume'],['toggle','Pause / resume'],['fwd','Forward 30 seconds'],['fwd60','Forward 1 minute'],['back','Back 10 seconds']];
 const copyLabels=new WeakMap(), copyTimers=new WeakMap();
 let copyNoticeTimer=null;
 function phoneSetupUrl(){
-  const url=new URL('remote.html',location.href); url.searchParams.set('remote',remoteTopic); return url.href;
+  return RemotePairing.link(new URL('remote.html',location.href).href,remoteTopic).href;
+}
+function playerSetupUrl(){
+  const url=new URL('./',location.href);url.search='?v=last';return RemotePairing.link(url.href,remoteTopic).href;
 }
 function commandUrl(cmd){ return 'https://ntfy.sh/'+encodeURIComponent(remoteTopic)+'/publish?message='+encodeURIComponent(cmd); }
 function renderRemote(){
   clearTimeout(copyNoticeTimer); $('#remoteNote').classList.remove('copyFeedback');
+  $('#remoteQrPanel').hidden=true; $('#remoteQr').innerHTML=''; $('#remotePhoneLink').value='';
   $('#remoteManual').hidden=true; $('#remoteManualInput').value='';
   $('#remoteStatus').textContent=remoteTopic?(remoteSaved?'Set on this device':'Set for this visit only'):'Not set on this device';
   $('#remoteInput').type='password'; $('#remoteInput').value=remoteTopic||'';
@@ -253,7 +255,7 @@ function renderRemote(){
     b.textContent='Copy link'; b.setAttribute('aria-label','Copy '+label.toLowerCase()+' link');
     b.onclick=()=>copyRemote(commandUrl(cmd),b); li.append(a,b); $('#remoteCommands').append(li);
   });
-  $('#remoteNote').textContent=remoteNotice||(!remoteSaved?'Storage is unavailable. This setting may not survive closing the player.':'');
+  $('#remoteNote').textContent=remoteNotice||(!remoteSaved?'Browser storage is unavailable. Save the private iPad link to keep this pairing.':'');
 }
 function setRemoteTopic(topic){
   if(topic&&!validTopic(topic)){
@@ -263,7 +265,7 @@ function setRemoteTopic(topic){
   try{ if(topic) localStorage.setItem(REMOTE_KEY,topic); else localStorage.removeItem(REMOTE_KEY); }
   catch(e){ remoteSaved=false; }
   if(remote){ remote.close(); remote=null; }
-  remoteTopic=topic; renderRemote();
+  remoteTopic=topic; pinRemote(topic); renderRemote();
   if(ticker) listenRemote();
 }
 async function copyRemote(value,button){
@@ -299,12 +301,14 @@ $('#remoteSet').onclick=()=>{
 $('#remoteForget').onclick=()=>setRemoteTopic(null);
 $('#remoteCopy').onclick=()=>copyRemote(remoteTopic,$('#remoteCopy'));
 $('#remotePair').onclick=()=>copyRemote(phoneSetupUrl(),$('#remotePair'));
-$('#remoteSend').onclick=async()=>{
-  const button=$('#remoteSend');
-  if(!navigator.share){ await copyRemote(phoneSetupUrl(),button); return; }
-  // Share one URL item: some share targets keep only text when both are supplied.
-  try{ await navigator.share({url:phoneSetupUrl()}); }
-  catch(e){ if(e.name!=='AbortError') await copyRemote(phoneSetupUrl(),button); }
+$('#remotePlayer').onclick=()=>copyRemote(playerSetupUrl(),$('#remotePlayer'));
+$('#remoteSend').onclick=()=>{
+  if(!remoteTopic)return;
+  const url=phoneSetupUrl();$('#remoteQrPanel').hidden=false;
+  $('#remotePhoneLink').value=url;
+  $('#remoteEmail').href='mailto:?subject=Ms%20Rachel%20controls&body='+encodeURIComponent(url);
+  try{const qr=qrcode(0,'M');qr.addData(url);qr.make();$('#remoteQr').innerHTML=qr.createSvgTag({cellSize:6,margin:24,scalable:true});}
+  catch(e){$('#remoteNote').textContent='QR unavailable. Use the private phone link below.';}
 };
 renderRemote();
 function receiveRemote(data){
@@ -452,7 +456,7 @@ function filterParams(p){
 function syncUrl(){
   if(Q.get('v')==='last') return;
   const p=filterParams(new URLSearchParams(location.search));
-  try{ history.replaceState(null,'',location.pathname+'?'+p); }catch(e){} }
+  try{ history.replaceState(null,'',location.pathname+'?'+p+(location.hash||'')); }catch(e){} }
 $('#share').onclick=()=>{
   const p=filterParams(new URLSearchParams()); p.set('v','any');
   const url=location.origin+location.pathname+'?'+p, b=$('#share');

@@ -17,20 +17,25 @@ function app({query='',stored=null,blocked=false,clipboardBlocked=false,values={
       replaceChildren(){this.children=[];},setAttribute(){},focus(){},select(){},setSelectionRange(){},setPointerCapture(){}};
   }
   const get=selector=>{if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);};
+  const listeners=new Map();
+  const testLocation=new URL('https://example.test/'+query);
+  testLocation.reload=()=>calls.push(['reload']);
   const context=vm.createContext({URL,URLSearchParams,Uint8Array,crypto:webcrypto,console,
-    location:{href:'https://example.test/'+query,search:query,pathname:'/',origin:'https://example.test'},
-    history:{replaceState:(_a,_b,url)=>calls.push(['url',url])},
+    location:testLocation,
+    history:{replaceState:(_a,_b,url)=>{calls.push(['url',url]);testLocation.href=new URL(url,testLocation).href;}},
     document:{querySelector:get,querySelectorAll:()=>[],createElement:node,body:node(),addEventListener(){}},
     localStorage:{getItem:key=>{if(blocked)throw Error();return storage.get(key)||null;},
       setItem:(key,value)=>{if(blocked)throw Error();storage.set(key,value);},
       removeItem:key=>{if(blocked)throw Error();storage.delete(key);}},
     navigator:{clipboard:{writeText:async value=>{if(clipboardBlocked)throw Error('denied');calls.push(['copy',value]);}}},
     setTimeout:(fn,ms)=>{timers.set(++next,{fn,ms});return next;},clearTimeout:id=>timers.delete(id),
-    setInterval:(fn,ms)=>{intervals.set(++next,{fn,ms});return next;},clearInterval:id=>intervals.delete(id),addEventListener(){},
+    setInterval:(fn,ms)=>{intervals.set(++next,{fn,ms});return next;},clearInterval:id=>intervals.delete(id),addEventListener:(name,fn)=>listeners.set(name,fn),
     fetch:()=>new Promise(()=>{}),window:{},EventSource:class{constructor(url){calls.push(['listen',url]);}close(){calls.push(['close']);}}
   });
+  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../pairing.js'),'utf8'),context);
+  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../vendor/qrcode.js'),'utf8'),context);
   vm.runInContext(source,context);
-  return {get,calls,storage,intervals,context,run:code=>vm.runInContext(code,context),
+  return {get,calls,storage,intervals,listeners,context,run:code=>vm.runInContext(code,context),
     fire(ms){const entries=[...timers];for(const [id,t] of entries)if(t.ms===ms){timers.delete(id);t.fn();}}};
 }
 function playing(a){
@@ -54,7 +59,7 @@ test('generation uses a 192-bit topic, persists, and offers eight private comman
 });
 test('setup URL imports a topic, strips it immediately, and excludes it from shared filters',()=>{
   const a=app({query:'?remote=test-topic&debug=1'});
-  assert.equal(a.run('remoteTopic'),'test-topic');assert.equal(a.calls[0][1],'/?debug=1');
+  assert.equal(a.run('remoteTopic'),'test-topic');assert.equal(a.calls[0][1],'/?debug=1#remote=test-topic');
   assert.equal(a.run("Q.has('remote')"),false);
   assert.equal(a.run("filterParams(new URLSearchParams('?remote=test-topic')).has('remote')"),false);
 });
@@ -68,7 +73,7 @@ test('remote off clears stored pairing even when storage is inaccessible',()=>{
 });
 test('storage failure is visible, generation remains usable for this visit',()=>{
   const a=app({blocked:true});a.get('#remoteGenerate').onclick();
-  assert.match(a.get('#remoteStatus').textContent,/visit only/);assert.match(a.get('#remoteNote').textContent,/Storage is unavailable/);
+  assert.match(a.get('#remoteStatus').textContent,/visit only/);assert.match(a.get('#remoteNote').textContent,/storage.*unavailable/i);
 });
 test('forget disconnects the old listener and removes command links',()=>{
   const a=app({stored:'test-topic'});a.run('listenRemote()');a.get('#remoteForget').onclick();
@@ -146,7 +151,7 @@ test('phone setup copying confirms success beside the button and uses the dedica
   const a=app({stored:'test-topic'}), b=a.get('#remotePair');b.textContent='Copy phone setup link';
   await b.onclick();
   const url=new URL(a.calls.find(c=>c[0]==='copy')[1]);
-  assert.equal(url.pathname,'/remote.html');assert.equal(url.searchParams.get('remote'),'test-topic');
+  assert.equal(url.pathname,'/remote.html');assert.equal(new URLSearchParams(url.hash.slice(1)).get('remote'),'test-topic');
   assert.equal(b.textContent,'Copied!');assert.equal(b.disabled,false);
   assert.equal(a.get('#remoteNote').classList.contains('copyFeedback'),true);
   await b.onclick();a.fire(4000);assert.equal(b.textContent,'Copy phone setup link');
@@ -155,22 +160,24 @@ test('blocked clipboard offers manual copying without replacing the saved topic 
   const a=app({stored:'test-topic',clipboardBlocked:true}),b=a.get('#remotePair');
   await b.onclick();
   assert.equal(b.textContent,'Copy manually');assert.equal(a.get('#remoteManual').hidden,false);
-  assert.equal(new URL(a.get('#remoteManualInput').value).searchParams.get('remote'),'test-topic');
+  assert.equal(new URLSearchParams(new URL(a.get('#remoteManualInput').value).hash.slice(1)).get('remote'),'test-topic');
   assert.equal(a.get('#remoteInput').type,'password');assert.equal(a.get('#remoteInput').value,'test-topic');
   assert.match(a.get('#remoteNote').textContent,/blocked/);assert.equal(a.calls.some(c=>c[0]==='copy'),false);
   a.get('#remotePanel').open=false;a.get('#remotePanel').ontoggle();
   assert.equal(a.get('#remoteManual').hidden,true);assert.equal(a.get('#remoteManualInput').value,'');
 });
-test('native share sends only the complete setup URL and dismissing it does not copy a secret',async()=>{
-  const a=app({stored:'test-topic'});let shared;
-  a.context.navigator.share=async data=>{shared=data;};
-  await a.get('#remoteSend').onclick();
-  assert.deepEqual(Object.keys(shared),['url']);
-  assert.equal(shared.url,'https://example.test/remote.html?remote=test-topic');
-  a.context.navigator.share=async()=>{const e=Error();e.name='AbortError';throw e;};
-  await a.get('#remoteSend').onclick();assert.equal(a.calls.some(c=>c[0]==='copy'),false);
+test('Connect phone shows a local QR, email, and the exact private link without opening native share',()=>{
+  const a=app({stored:'test-topic'});a.context.navigator.share=()=>{throw Error('must not open share sheet');};
+  a.get('#remoteSend').onclick();
+  assert.equal(a.get('#remoteQrPanel').hidden,false);
+  assert.match(a.get('#remoteQr').innerHTML,/<svg/);
+  assert.equal(a.get('#remotePhoneLink').value,'https://example.test/remote.html#remote=test-topic');
+  assert.equal(new URL(a.get('#remoteEmail').href).searchParams.get('body'),a.get('#remotePhoneLink').value);
+  assert.equal(a.calls.some(c=>c[0]==='copy'||c[0]==='listen'),false);
+  a.get('#remoteForget').onclick();
+  assert.equal(a.get('#remoteQrPanel').hidden,true);assert.equal(a.get('#remotePhoneLink').value,'');
+  assert.equal(a.context.location.hash,'');
 });
-
 
 test('last-video launch keeps its address through filter and session changes, while sharing stays explicit',async()=>{
   const a=app({query:'?v=last'});
@@ -197,7 +204,7 @@ test('last-video launch remembers session length; explicit duration wins and ina
 });
 test('last-video links still strip imported credentials without appending picker state',()=>{
   const a=app({query:'?v=last&remote=test-topic'});a.run('syncUrl()');
-  assert.deepEqual(a.calls.filter(c=>c[0]==='url'),[['url','/?v=last']]);
+  assert.deepEqual(a.calls.filter(c=>c[0]==='url'),[['url','/?v=last#remote=test-topic']]);
   assert.equal(a.storage.get('msrchl:remote'),'test-topic');
 });
 test('ordinary deep links still describe the picker in the address',()=>{
@@ -213,7 +220,7 @@ test('returning to the picker preserves the last launch address and cancels defe
     winding=true;windFade=setInterval(()=>{},80);listenRemote();`);
   assert.ok(a.intervals.size>0);
   a.get('#cBR').onclick();a.fire(8000);
-  assert.equal(a.context.location.href,'https://example.test/?v=last');
+  assert.equal(a.context.location.href,'https://example.test/?v=last#remote=test-topic');
   assert.equal(a.get('#pick').classList.contains('on'),true);
   assert.equal(a.get('#stage').classList.contains('on'),false);
   assert.equal(a.get('#tap').classList.contains('on'),false);
@@ -224,12 +231,19 @@ test('returning to the picker preserves the last launch address and cancels defe
 });
 
 
-test('sharing without native support or after failure copies the complete setup URL',async()=>{
-  for(const unavailable of [true,false]){
-    const a=app({stored:'test-topic'});
-    if(!unavailable) a.context.navigator.share=async()=>{throw Error('share failed');};
-    await a.get('#remoteSend').onclick();
-    assert.equal(a.calls.find(c=>c[0]==='copy')[1],'https://example.test/remote.html?remote=test-topic');
-    assert.equal(a.get('#remoteSend').textContent,'Copied!');
-  }
+test('private player links restore pairing after storage loss and keep v=last through filter changes',async()=>{
+  const a=app({stored:'test-topic'});await a.get('#remotePlayer').onclick();
+  const link=a.calls.find(c=>c[0]==='copy')[1];
+  assert.equal(link,'https://example.test/?v=last#remote=test-topic');
+  const b=app({query:'?v=last#remote=test-topic'});
+  assert.equal(b.run('remoteTopic'),'test-topic');assert.equal(b.storage.get('msrchl:remote'),'test-topic');
+  b.run("cur.prov='ms-rachel';syncUrl()");assert.equal(b.context.location.href,link);
+  const c=app({query:'?v=last#remote=test-topic',blocked:true});assert.equal(c.run('remoteTopic'),'test-topic');
+  assert.equal(c.context.location.href,link);
+});
+test('fragment credentials win over legacy query credentials and off clears both storage and bookmark',()=>{
+  const a=app({query:'?remote=old-topic#remote=test-topic'});assert.equal(a.run('remoteTopic'),'test-topic');
+  assert.equal(a.context.location.search,'');assert.equal(a.context.location.hash,'#remote=test-topic');
+  const b=app({query:'?v=last#remote=off',stored:'old-topic'});assert.equal(b.run('remoteTopic'),null);
+  assert.equal(b.storage.has('msrchl:remote'),false);assert.equal(b.context.location.hash,'');
 });
